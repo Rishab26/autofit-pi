@@ -35,9 +35,10 @@ writes the plugin API's types to `plugins/autofit/.claude-plugin/types/`
 | Path | Contents |
 | --- | --- |
 | `plugins/autofit/src/autofit/core` | The Autofit loop: agent, evaluation, ensemble, TabPFN API calls |
-| `plugins/autofit/src/autofit/agents` | The programs the agent can run in (Claude Code, Codex), one module each; standard library only |
+| `plugins/autofit/src/autofit/agents` | The programs the agent can run in (Claude Code, Codex, Pi), one module each; standard library only |
 | `plugins/autofit/src/autofit/session` | Background host, CLI and MCP server |
 | `plugins/autofit/hooks`, `skills`, `.claude-plugin`, `.mcp.json` | The Claude Code plugin |
+| `package.json`, `pi/` | The Pi package; it runs the plugin folder's own install scripts |
 | `tests/` | Python tests, and the plugin's UI tests in `tests/mod` (`run.sh` runs them) |
 | `qa/` | Live test scenarios for `/autofit-qa` |
 
@@ -68,8 +69,9 @@ uv run --only-group zizmor zizmor .github  # when you change .github/
 CI runs the same checks, with the Python tests on Linux and macOS and on
 Python 3.11 and 3.13. Without `GH_TOKEN`, zizmor skips its online audits (for
 example, that each pinned SHA belongs to its action's repository); CI runs them
-with its read-only token. The tests fake Claude Code, Codex and the TabPFN API, so
-they need no keys.
+with its read-only token. The tests fake Claude Code, Codex, Pi and the TabPFN
+API, so they need no keys. To try the Pi package from your checkout, run
+`pi -e .` from the repository root.
 
 To add another program for the agent to run in, write a module in
 `plugins/autofit/src/autofit/agents` with an `Agent` and a `Session` (see
@@ -99,8 +101,8 @@ install gets `main` as it is. Maintainers release:
 
 1. In one pull request, run `uv version --bump patch` (or `minor`, `major`),
    which sets the version in the plugin's `pyproject.toml` and `uv.lock`, and
-   set the same version in `plugins/autofit/.claude-plugin/plugin.json`.
-   `tests/test_version.py` fails while the three differ.
+   set the same version in `plugins/autofit/.claude-plugin/plugin.json` and
+   `package.json`. `tests/test_version.py` fails while they differ.
 2. Merge it.
 3. Publish a GitHub release on the merge commit, with short notes on what
    changed for users. It creates the tag:

@@ -1,7 +1,8 @@
 """The plugin, the Python package and the lock agree on Autofit's version.
 
 Claude Code updates an installed plugin only when plugin.json's version changes,
-so a release bumps it in all three places at once (CONTRIBUTING.md, Releasing).
+so a release bumps it, with the Pi package's, everywhere at once
+(CONTRIBUTING.md, Releasing).
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from __future__ import annotations
 import json
 import tomllib
 
-from tests.plugin_install import PLUGIN
+from tests.plugin_install import PLUGIN, ROOT
 
 
 def test__version__same_in_plugin_pyproject_and_lock() -> None:
@@ -20,3 +21,5 @@ def test__version__same_in_plugin_pyproject_and_lock() -> None:
 
     assert locked == [pyproject["project"]["version"]], "run `uv lock`"
     assert plugin["version"] == pyproject["project"]["version"]
+    package = json.loads((ROOT / "package.json").read_text())  # the Pi package
+    assert package["version"] == plugin["version"]

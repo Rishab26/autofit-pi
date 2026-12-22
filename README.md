@@ -37,6 +37,11 @@ In Claude Code:
 Autofit's agent runs commands on your machine without asking and without a
 sandbox; see [What runs on your machine](plugins/autofit/README.md#what-runs-on-your-machine).
 
+### In Pi
+
+Autofit also runs in the [Pi coding agent](https://github.com/earendil-works/pi)
+(1.1 or newer), on any model your Pi can use: see [pi/README.md](pi/README.md).
+
 The requirements, sign-in, updates, cost and where your data goes are in the
 plugin's [README](plugins/autofit/README.md). The documentation is at
 [docs.priorlabs.ai/autofit](https://docs.priorlabs.ai/autofit).
@@ -46,6 +51,7 @@ plugin's [README](plugins/autofit/README.md). The documentation is at
 | Path | Contents |
 | --- | --- |
 | `plugins/autofit/` | The plugin, the only folder that installs |
+| `package.json`, `pi/` | The Pi package |
 | `tests/`, `qa/` | Tests and live test scenarios |
 
 [CONTRIBUTING.md](CONTRIBUTING.md) covers development and releases, and
