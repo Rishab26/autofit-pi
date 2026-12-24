@@ -1,6 +1,6 @@
 /**
- * Autofit in Pi: its install, its MCP server, `/af`, the lines above the editor,
- * and what a session has to tell the model.
+ * Autofit in Pi: its install, its MCP server, `/af`, the panel, the lines above
+ * the editor, and what a session has to tell the model.
  *
  * Everything Autofit does stays in its Python package (`plugins/autofit`), which
  * the plugin's own scripts install and start. This file only runs its commands.
@@ -10,14 +10,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { Text, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { Board, Dock, KEY, Panel, paintOf } from "./panel.ts";
 import { argsOf, COMMANDS, holds, linesOf, OWN, startedIn, type Status } from "./session.ts";
+import { glance, type Status as Full } from "./view.ts";
 
 const PLUGIN = fileURLToPath(new URL("../plugins/autofit", import.meta.url));
 const DATA = join(homedir(), ".autofit", "pi");
 const HOOKS = join(PLUGIN, "hooks");
-const STATUS_EVERY_MS = 5_000;
+const STATUS_EVERY_MS = 3_000;
 const WAIT_S = 600;
 const SETUP_TIMEOUT_MS = 600_000;
 /** The custom entry that keeps which session this conversation follows. */
@@ -36,6 +38,10 @@ export default function (pi: ExtensionAPI) {
   let waiting: AbortController | null = null;
   let told = false; // the hold it is in was told; the next wait starts once it ends
   let closed = new AbortController();
+  let tui: TUI | null = null; // once the lines above the editor were drawn
+  let closePanel: (() => void) | null = null; // while it is open over the chat
+  let redrawOpen: () => void = () => {};
+  let dock = new Dock();
 
   /** One of the plugin's scripts, told where the plugin and its data are. */
   const script = (name: string, ...args: string[]): Promise<Ran> =>
@@ -50,6 +56,88 @@ export default function (pi: ExtensionAPI) {
   const said = (ran: Ran) => (ran.stdout.trim() || ran.stderr.trim()).replaceAll("restart Claude Code", "restart Pi");
   const notify = (text: string, kind: "info" | "warning" | "error" = "info") => ctx?.hasUI && ctx.ui.notify(text, kind);
   const show = (lines: string[] | undefined) => ctx?.hasUI && ctx.ui.setWidget("autofit", lines);
+
+  const board = new Board({
+    async act(args) {
+      const id = session;
+      const [verb, ...rest] = args;
+      const ran = await autofit([verb, ...(id ? ["-s", id] : []), ...rest]);
+      if (id && id === session) refollow(id);
+      return { ok: ran.code === 0, text: said(ran) };
+    },
+    async read(args) {
+      const [verb, ...rest] = args;
+      const ran = await autofit([verb, ...(session && verb !== "sessions" ? ["-s", session] : []), ...rest]);
+      try {
+        return ran.code === 0 ? JSON.parse(ran.stdout) : null;
+      } catch {
+        return null;
+      }
+    },
+    watch: (id) => follow(id),
+  });
+  board.changed = () => {
+    dock.redraw();
+    redrawOpen();
+    tui?.requestRender();
+  };
+
+  const dockPanel = (): Panel =>
+    new Panel(board, tui!, ctx!.ui.theme, { docked: true, leave: () => dock.leave(), focus: () => dock.focus(), zoom: openPanel, hide: hideDock });
+
+  /** The lines above the editor, in the terminal; the dock is put up with them. */
+  function showGlance(): void {
+    if (!ctx?.hasUI) return;
+    ctx.ui.setWidget("autofit", (at, theme) => {
+      tui = at;
+      dock.attach(at, dockPanel);
+      return {
+        render: (width) => (board.status ? glance(paintOf(theme), board.status, width, dock.shown, KEY.toUpperCase()) : []),
+        invalidate() {},
+      };
+    });
+  }
+
+  function hideDock(): void {
+    dock.leave();
+    dock.wanted = false;
+    notify("The Autofit panel is hidden; /af shows it again.");
+    tui?.requestRender();
+  }
+
+  /** Over the whole screen, until it is closed. */
+  function openPanel(): void {
+    if (closePanel || !ctx) return;
+    dock.leave();
+    void ctx.ui
+      .custom<void>(
+        (at, theme, _keys, done) => {
+          closePanel = () => done();
+          const panel = new Panel(board, at, theme, { docked: false, leave: () => done() });
+          redrawOpen = () => panel.invalidate();
+          return panel;
+        },
+        { overlay: true, overlayOptions: { width: "100%", maxHeight: "100%", anchor: "top-left", margin: 0 } },
+      )
+      .catch((e) => notify(`The Autofit panel could not open: ${e}`, "error"))
+      .finally(() => {
+        closePanel = null;
+        redrawOpen = () => {};
+      });
+  }
+
+  /** `/af` and the key: the panel beside the chat with the keys, else over it. */
+  async function togglePanel(byKey: boolean): Promise<void> {
+    if (!session) {
+      const latest = await board.host.read<Full>(["status", "--json"]);
+      if (latest?.session_id) follow(latest.session_id);
+      else if (!bin) return void notify("Autofit is still installing.");
+      else return void notify("No Autofit session yet. Ask: run Autofit on <your file>.csv, predict <column>");
+    }
+    if (!byKey && !dock.shown && dock.canShow()) dock.wanted = true;
+    if (dock.shown) dock.focus();
+    else openPanel();
+  }
 
   async function install(): Promise<void> {
     const { signal } = closed;
@@ -90,9 +178,20 @@ export default function (pi: ExtensionAPI) {
     waiting = null;
     if (timer) clearInterval(timer);
     timer = null;
-    if (!id) return void show(undefined);
+    if (board.status?.session_id !== id) board.set(null);
+    if (!id) {
+      dock.detach();
+      return void show(undefined);
+    }
+    if (ctx?.mode === "tui") showGlance();
     timer = setInterval(() => void poll(), STATUS_EVERY_MS);
     void poll();
+  }
+
+  /** After a change to the session: news again, also of one that was over. */
+  function refollow(id: string): void {
+    if (timer) void poll();
+    else follow(id);
   }
 
   /** Read the session's status: the lines, and whether to wait for news. */
@@ -101,11 +200,14 @@ export default function (pi: ExtensionAPI) {
     polling = true;
     const id = session;
     try {
-      const ran = await autofit(["status", "-s", id, "--json"]);
+      const ran = await autofit(["status", "-s", id, "--all", "--json"]);
       if (id !== session || closed.signal.aborted) return;
       if (ran.code !== 0) return;
       const status = JSON.parse(ran.stdout) as Status;
-      show(linesOf(status));
+      if (ctx?.mode === "tui") {
+        if (tui) dock.attach(tui, dockPanel);
+        board.set(status as Full);
+      } else show(linesOf(status));
       if (!holds(status)) told = false;
       if (status.running && !waiting && !told) void wait(id);
       if (!status.running && !waiting && timer) {
@@ -169,7 +271,7 @@ export default function (pi: ExtensionAPI) {
       const [, name = "", rest = ""] = /^\s*(\S*)\s*([\s\S]*?)\s*$/.exec(typed) ?? [];
       if (name === "help") {
         const all = [...Object.entries(COMMANDS).map(([n, c]) => [n, c.about]), ...Object.entries(OWN)];
-        return void notify(["/af alone shows the session.", ...all.map(([n, about]) => `/af ${n}: ${about}`)].join("\n"));
+        return void notify([`/af alone or ${KEY.toUpperCase()} opens the panel.`, ...all.map(([n, about]) => `/af ${n}: ${about}`)].join("\n"));
       }
       if (name === "login") {
         if (rest && rest !== "--force") return void notify("/af login [--force]", "warning");
@@ -178,18 +280,25 @@ export default function (pi: ExtensionAPI) {
       if (name === "detach") return follow(null);
       if (name === "watch") {
         const found = rest ? await autofit(["status", "-s", rest, "--json"]) : null;
-        if (!found || found.code !== 0) return void notify(found ? said(found) : "/af watch <session id> (/af sessions lists them)", "warning");
+        if (!found || found.code !== 0) return void notify(found ? (/"error":\s*"((?:[^"\\]|\\.)*)"/.exec(said(found))?.[1] ?? said(found)) : "/af watch <session id> (/af sessions lists them)", "warning");
         return follow((JSON.parse(found.stdout) as Status).session_id);
       }
+      if (!name && at.mode === "tui") return togglePanel(false);
       const args = argsOf(name || "status", rest, session);
       if (typeof args === "string") return void notify(args, "warning");
       const ran = await autofit(args);
       notify(said(ran) || "Done.", ran.code === 0 ? "info" : "error");
       // A continued or resumed session is news again.
       if (session && ran.code === 0 && COMMANDS[name] && !COMMANDS[name].anySession) {
-        if (timer) void poll();
-        else follow(session);
+        refollow(session);
       }
+    },
+  });
+  pi.registerShortcut(KEY, {
+    description: "Autofit: the panel",
+    handler: async (at) => {
+      ctx = at;
+      if (at.mode === "tui") await togglePanel(true);
     },
   });
 
@@ -211,6 +320,7 @@ export default function (pi: ExtensionAPI) {
     executionMode: "sequential",
     async execute(_id, { questions }, signal, _update, at) {
       if (!at.hasUI) throw new Error("No one can answer here: ask in your message and stop.");
+      closePanel?.(); // it would hide the question
       const answers: string[] = [];
       for (const { question, options } of questions) {
         const shown = options.map((o) => (o.description ? `${o.label} — ${o.description}` : o.label));
@@ -257,6 +367,10 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_shutdown", () => {
     closed.abort();
+    closePanel?.();
+    dock.detach();
+    dock = new Dock();
+    tui = null;
     if (timer) clearInterval(timer);
     timer = null;
     waiting = null;

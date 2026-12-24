@@ -13,12 +13,14 @@ from autofit.session import cli
 from tests.plugin_install import ROOT
 
 SESSION_TS = ROOT / "pi" / "session.ts"
+VIEW_TS = ROOT / "pi" / "view.ts"
 
 
 def _node(body: str) -> object:
-    """What `body` returns, with the exports of `pi/session.ts` in scope as `s`."""
+    """What `body` returns: `s` is `pi/session.ts` in it, and `v` `pi/view.ts`."""
     code = (
         f"import * as s from {json.dumps(SESSION_TS.as_uri())}\n"
+        f"import * as v from {json.dumps(VIEW_TS.as_uri())}\n"
         f"console.log(JSON.stringify((() => {{ {body} }})()))"
     )
     out = subprocess.run(
@@ -156,3 +158,158 @@ def test__started_in__only_a_start_or_a_continue() -> None:
     )
 
     assert got == ["abc123"] * 3 + [None] * 2
+
+
+# The panel, drawn without a terminal: no colors, one cell a character.
+PLAIN = """
+const p = { fg: (_, t) => t, bold: (t) => t, picked: (t) => t, width: (t) => t.length,
+  clip: (t, w) => (t.length > w ? t.slice(0, Math.max(w - 1, 0)) + '…' : t),
+  wrap: (t, w) => t.match(new RegExp(`.{1,${w}}`, 'g')) ?? [''],
+  diff: (sign, code, w) => (sign + ' ' + code).slice(0, w) }
+const look = { page: 'main', selected: null, scroll: 0, focused: true, docked: false,
+  prompt: null, notice: null, busy: null, log: null, sessions: null, picked: 0,
+  key: 'F6', diffOf: () => ({ against: 'baseline', diff: '-old\\n+new', more: false }) }
+const acts = (d) => d.hits.map((h) => h.act)
+"""
+
+
+def _experiment(number: int, name: str, score: float | None, **more: object) -> dict:
+    return {
+        "number": number,
+        "name": name,
+        "experiment": f"{number:03}_{name}",
+        "status": "error" if score is None else "success",
+        "score": score,
+        "setup": number == 1,
+        "requested_by_user": False,
+        "description": f"What {name} does",
+        "error": None,
+        "runtime_s": 3.0,
+        "ensemble_weight": None,
+        **more,
+    }
+
+
+def _status(**more: object) -> dict:
+    rows = [
+        _experiment(1, "baseline", 0.8),
+        _experiment(2, "bins", 0.84),
+        _experiment(3, "worse", 0.5),
+    ]
+    return {
+        "session_id": "abc123",
+        "session_dir": "/s/abc123",
+        "state": "fitting",
+        "running": True,
+        "stopping": False,
+        "phase": "agent",
+        "stop_reason": None,
+        "last_error": None,
+        "data": "/d/churn.csv",
+        "target": "churn",
+        "metric": "roc_auc",
+        "greater_is_better": True,
+        "baseline_score": 0.8,
+        "best": rows[1],
+        "ensemble_score": 0.85,
+        "llm_cost_usd": 0.5,
+        "experiments": rows,
+        "budget": {"max_iterations": 20, "done": 3, "left": 17},
+        "control": {
+            "paused": False,
+            "approval": True,
+            "ensemble": {"pin": [], "exclude": [], "single": False},
+        },
+        "pending": [
+            {
+                "experiment": "004_ratio",
+                "description": "A \x1b[31mratio\x1b]0;title\x07 of charges",
+                "changes": {"against": "bins", "diff": "+x = 1", "more": False},
+            }
+        ],
+        "running_experiments": [],
+        **more,
+    }
+
+
+@needs_node
+def test__panel__fits_every_size() -> None:
+    body = (
+        f"{PLAIN}const st = {json.dumps(_status())}\n"
+        "const sizes = [[20, 6], [58, 24], [58, 54], [99, 40], [150, 50]]\n"
+        "const pages = ['main', 'detail', 'log', 'setup', 'sessions']\n"
+        "return sizes.flatMap(([w, h]) => pages.flatMap((page) =>"
+        " [st, null].map((s) => {"
+        " const d = v.draw(p, s, { ...look, page }, w, h)\n"
+        " return [d.lines.length === h, d.lines.every((l) => l.length <= w),"
+        "  d.hits.every((x) => x.row < h && x.from < x.to && x.to <= w)] })))"
+    )
+
+    assert all(all(checks) for checks in _node(body))
+
+
+@needs_node
+def test__panel__approval_only_while_one_waits() -> None:
+    body = (
+        f"{PLAIN}const st = {json.dumps(_status())}\n"
+        "const over = { ...st, running: false, state: 'fitted' }\n"
+        "const at = (s) => acts(v.draw(p, s, look, 58, 54))\n"
+        "return [at(st), at({ ...st, pending: [] }), at(over),"
+        " v.draw(p, st, look, 150, 50).lines.join('\\n')]"
+    )
+
+    waiting, free, over, wide = _node(body)
+
+    assert {"1", "2", "e", "p", "t"} <= set(waiting)
+    assert not {"1", "2", "e"} & set(free) and "p" in free
+    assert "c" in over and not {"1", "p", "t"} & set(over)
+    # Its text is data: no escape sequence of it reaches the terminal.
+    assert "A ratio of charges" in wide and "\x1b" not in wide
+    assert "+ x = 1" in wide
+
+
+@needs_node
+def test__panel__click_lands_on_the_row_it_shows() -> None:
+    body = (
+        f"{PLAIN}const st = {json.dumps(_status())}\n"
+        "return [[58, 54], [150, 50]].map(([w, h]) => {"
+        " const d = v.draw(p, st, look, w, h)\n"
+        " return d.hits.filter((x) => /^(select:00[123]|[12]$)/.test(x.act))"
+        ".map((x) => [x.act, d.lines[x.row].slice(x.from, x.to)]) })"
+    )
+
+    for hits in _node(body):
+        assert hits
+        for act, text in hits:
+            expected = {"1": "1 Approve", "2": "2 Skip"}.get(act)
+            assert text == expected if expected else act.split("_")[1] in text
+
+
+@needs_node
+def test__chart__better_is_up_for_any_metric() -> None:
+    body = (
+        "const rows = (s, b, up) => v.chart(s, b, up, 12, 3).map(([g]) => g)\n"
+        "return [rows([0.5, 0.4, 0.7], 0.5, true), rows([5, 6, 3], 5, false)]"
+    )
+
+    auc, rmse = _node(body)
+
+    # The last is the best in both; the middle one is worse than the baseline.
+    for rows in (auc, rmse):
+        assert rows[0][8] == "●" and rows[0][:8].strip() == ""
+        assert rows[2].strip() != "" or "●" in rows[1]
+
+
+@needs_node
+def test__glance__next_to_the_panel_only_what_waits() -> None:
+    body = (
+        f"{PLAIN}const st = {json.dumps(_status())}\n"
+        "const g = (s, docked) => v.glance(p, s, 100, docked, 'F6')\n"
+        "return [g(st, false), g(st, true), g({ ...st, pending: [] }, true)]"
+    )
+
+    alone, beside, nothing = _node(body)
+
+    assert "3/20" in alone[0] and any("+ x = 1" in line for line in alone)
+    assert beside[0].startswith("◇ 004_ratio") and not any("3/20" in x for x in beside)
+    assert nothing == []
