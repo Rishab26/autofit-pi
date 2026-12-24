@@ -11,7 +11,7 @@ You need Pi 1.1 or newer with a model picked and signed in, [uv](https://docs.as
 a checkout by its path:
 
 ```bash
-pi install git:github.com/<owner>/<repository>
+pi install git:github.com/Rishab26/autofit-pi
 ```
 
 The first start installs Autofit's Python package, about a minute. Then, in Pi:
