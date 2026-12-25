@@ -14,7 +14,7 @@ import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil
 import { Text, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { Board, Dock, KEY, Panel, paintOf } from "./panel.ts";
-import { agentOf, argsOf, COMMANDS, holds, isPiDefault, linesOf, onPi, OWN, savedModel, startedIn, type Status } from "./session.ts";
+import { agentOf, argsOf, COMMANDS, endOf, holds, isOver, isPiDefault, linesOf, onPi, OWN, savedModel, startedIn, type Status } from "./session.ts";
 import { glance, type Status as Full } from "./view.ts";
 
 const PLUGIN = fileURLToPath(new URL("../plugins/autofit", import.meta.url));
@@ -40,6 +40,7 @@ export default function (pi: ExtensionAPI) {
   let polling = false;
   let waiting: AbortController | null = null;
   let told = false; // the hold it is in was told; the next wait starts once it ends
+  let ended: string | null = null; // the end of a session that was told
   let closed = new AbortController();
   let tui: TUI | null = null; // once the lines above the editor were drawn
   let closePanel: (() => void) | null = null; // while it is open over the chat
@@ -212,7 +213,8 @@ export default function (pi: ExtensionAPI) {
         board.set(status as Full);
       } else show(linesOf(status));
       if (!holds(status)) told = false;
-      if (status.running && !waiting && !told) void wait(id);
+      if (!status.finished) ended = null;
+      if (status.running && !waiting && !told && !isOver(status, ended)) void wait(id);
       if (!status.running && !waiting && timer) {
         clearInterval(timer); // over: the lines stay, nothing changes them
         timer = null;
@@ -234,6 +236,7 @@ export default function (pi: ExtensionAPI) {
       if (signal.aborted || ran.code !== 0) return;
       const news = JSON.parse(ran.stdout) as Status & { woke: string; since?: unknown[] };
       if (holds(news)) told = true;
+      if (news.woke === "finished") ended = endOf(news);
       if (news.woke === "timeout" && !news.since?.length) return;
       pi.sendMessage(
         { customType: NEWS, content: `[autofit wait] ${ran.stdout.trim()}`, display: true, details: { woke: news.woke, id } },

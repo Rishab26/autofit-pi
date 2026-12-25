@@ -161,6 +161,23 @@ def test__started_in__only_a_start_or_a_continue() -> None:
 
 
 @needs_node
+def test__is_over__once_its_end_was_told_until_more_can_come() -> None:
+    done = {"session_id": "abc123", "finished": True, "round": 1}
+    cases = [
+        (done, None),
+        (done, "abc123:1"),
+        ({**done, "round": 2}, "abc123:1"),
+        ({**done, "finished": False}, "abc123:1"),
+        ({**done, "use": {"background": True}}, "abc123:1"),
+        ({**done, "use": {"background": True, "told": True}}, "abc123:1"),
+    ]
+
+    got = _node(f"return {json.dumps(cases)}.map(([st, told]) => s.isOver(st, told))")
+
+    assert got == [False, True, False, False, False, True]
+
+
+@needs_node
 def test__agent_of__the_model_a_start_or_a_continue_names() -> None:
     start, more = "mcp__autofit__start_session", "mcp__autofit__continue_session"
     calls = [

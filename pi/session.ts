@@ -20,6 +20,9 @@ export type Status = {
   pending: { experiment: string; description: string | null }[];
   running_experiments: { experiment: string; description: string | null; running_s: number }[];
   last_error: string | null;
+  finished?: boolean;
+  round?: number;
+  use?: { background?: boolean; told?: boolean } | null;
 };
 
 /** How each `/af` command's words become arguments of `autofit`. */
@@ -107,6 +110,14 @@ export function linesOf(s: Status): string[] {
 
 /** Whether a wait would return at once: something waits for the user. */
 export const holds = (s: Status) => s.pending.length > 0 || s.control.paused;
+/** Which end of a session its status shows, or null while it still fits. */
+export const endOf = (s: Status) => (s.finished ? `${s.session_id}:${s.round ?? 1}` : null);
+/**
+ * Whether nothing more can come of a session whose end `told` was told. Its host
+ * runs on for a minute, and a wait on it returns at once, each time. A prediction
+ * in the background is news still.
+ */
+export const isOver = (s: Status, told: string | null) => endOf(s) !== null && endOf(s) === told && !(s.use?.background && !s.use.told);
 
 /** The session a tool result says was started or continued, or null. */
 export function startedIn(tool: string, input: unknown, text: string): string | null {
