@@ -6,14 +6,15 @@
  * the plugin's own scripts install and start. This file only runs its commands.
  * It is the Pi side of `plugins/autofit/hooks/register.ts`.
  */
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Text, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { Board, Dock, KEY, Panel, paintOf } from "./panel.ts";
-import { argsOf, COMMANDS, holds, linesOf, OWN, startedIn, type Status } from "./session.ts";
+import { agentOf, argsOf, COMMANDS, holds, isPiDefault, linesOf, onPi, OWN, savedModel, startedIn, type Status } from "./session.ts";
 import { glance, type Status as Full } from "./view.ts";
 
 const PLUGIN = fileURLToPath(new URL("../plugins/autofit", import.meta.url));
@@ -26,6 +27,8 @@ const SETUP_TIMEOUT_MS = 600_000;
 const FOLLOWS = "autofit-session";
 const NEWS = "autofit";
 const OTHER = "Something else (type it)";
+const NO_START = "Do not start; I will choose the model in Pi first";
+const SAVE_MODEL = "in Pi, /model, highlight a model and press Ctrl+S, which saves it as the default";
 
 type Ran = { stdout: string; stderr: string; code: number };
 
@@ -259,6 +262,57 @@ export default function (pi: ExtensionAPI) {
     if (!closed.signal.aborted) notify(said(ended), ended.code === 0 ? "info" : "error");
   }
 
+  /** Why Pi cannot run the agent on `pi/<provider>/<model>`, or null. The agent's
+   *  Pi loads no extensions, so a sign-in that comes from one does not count. */
+  async function notReady(model: string): Promise<string | null> {
+    const [, provider, ...name] = model.split("/");
+    const ran = await pi.exec("pi", ["auth", "check", "--json", "--provider", provider, "--model", name.join("/")], { timeout: 30_000, signal: closed.signal });
+    try {
+      const found = JSON.parse(ran.stdout) as { status?: string; reason?: string };
+      return found.status === "ready" ? null : (found.reason ?? found.status ?? "not ready").replaceAll("_", " ");
+    } catch {
+      return null; // no answer: the run says what is wrong
+    }
+  }
+
+  /**
+   * Before a session starts: when its agent would not run on a Pi model that
+   * works, the user picks one. The model in the chat cannot decide it for them.
+   */
+  async function confirmAgent(tool: string, input: Record<string, unknown>, at: ExtensionContext): Promise<string | null> {
+    const asked = agentOf(tool, input);
+    if (!asked || !at.hasUI) return null;
+    const saved = savedModel(await readFile(join(getAgentDir(), "settings.json"), "utf8").catch(() => ""));
+    const wanted = isPiDefault(asked.model) ? saved : asked.model;
+    let why: string;
+    if (!wanted) why = "Pi has no default model saved for Autofit's agent, which writes the experiments.";
+    else if (!onPi(wanted)) why = `This would run Autofit's agent, which writes the experiments, on ${wanted}, not on Pi.${saved ? "" : " Pi has no default model saved."}`;
+    else {
+      const broken = await notReady(wanted);
+      if (!broken) return null;
+      why = `Pi cannot run Autofit's agent on ${wanted} (${broken}).`;
+    }
+    const picks = new Map<string, string>(); // what is shown, and the model it means
+    const chat = at.model ? `pi/${at.model.provider}/${at.model.id}` : null;
+    for (const [model, what] of [[saved, "Pi's default"], [chat, "this chat's model"]] as const) {
+      if (!model || model === wanted || [...picks.values()].includes(model)) continue;
+      const broken = await notReady(model);
+      if (!broken) picks.set(`Run it on ${model} (${what})`, model);
+      else why += `\n${what[0].toUpperCase()}${what.slice(1)}, ${model}, cannot run it: ${broken}. A sign-in from a Pi extension does not work there.`;
+    }
+    if (wanted && !onPi(wanted)) picks.set(`Run it on ${wanted}`, wanted);
+    closePanel?.(); // it would hide the question
+    const picked = await at.ui.select(`${why}\nWhich model should it use?`, [...picks.keys(), NO_START]);
+    const model = picks.get(picked ?? "");
+    if (!model) {
+      return `Nothing was started: the user did not confirm a model for Autofit's agent. Do not start it on another model. Tell them how to set one: ${SAVE_MODEL}; then ask again. Reason: ${why}`;
+    }
+    if (model === asked.model) return null;
+    if (tool === "bash") return `Nothing was started yet: the user chose ${model} for Autofit's agent. Run the command again with --model '${model}'.`;
+    input.agent_model = model;
+    return null;
+  }
+
   pi.registerCommand("af", {
     description: "Autofit: the session, and its controls (/af help)",
     getArgumentCompletions: (prefix) => {
@@ -341,6 +395,11 @@ export default function (pi: ExtensionAPI) {
     const { woke, id } = (message.details ?? {}) as { woke?: string; id?: string };
     const line = theme.fg("accent", `Autofit ${id}: ${(woke ?? "news").replace("_", " ")}`);
     return new Text(expanded ? `${line}\n${theme.fg("dim", String(message.content))}` : line, outputPad, 0);
+  });
+
+  pi.on("tool_call", async (event, at) => {
+    const reason = await confirmAgent(event.toolName, event.input as Record<string, unknown>, at);
+    if (reason) return { block: true, reason };
   });
 
   // The model started or continued a session: follow it.

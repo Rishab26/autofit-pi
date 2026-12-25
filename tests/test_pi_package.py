@@ -160,6 +160,49 @@ def test__started_in__only_a_start_or_a_continue() -> None:
     assert got == ["abc123"] * 3 + [None] * 2
 
 
+@needs_node
+def test__agent_of__the_model_a_start_or_a_continue_names() -> None:
+    start, more = "mcp__autofit__start_session", "mcp__autofit__continue_session"
+    calls = [
+        (start, {"data_path": "x.csv"}),
+        (start, {"agent_model": "claude-opus-5-6"}),
+        (more, {"agent_model": "pi/a/b"}),
+        ("bash", {"command": "cd d && autofit start x.csv --json; echo --model z"}),
+        ("bash", {"command": "autofit start x.csv \\\n  --model 'pi/a/b:c' --json"}),
+        ("bash", {"command": "autofit continue --model=codex"}),
+        # These keep the session's model, or start none.
+        (more, {}),
+        ("bash", {"command": "autofit continue -n 3"}),
+        ("bash", {"command": "autofit start --help"}),
+        ("mcp__autofit__session_status", {}),
+    ]
+
+    got = _node(f"return {json.dumps(calls)}.map(([t, i]) => s.agentOf(t, i))")
+
+    named = [None, "claude-opus-5-6", "pi/a/b", None, "pi/a/b:c", "codex"]
+    assert got == [{"model": m} for m in named] + [None] * 4
+
+
+@needs_node
+def test__saved_model__and_which_models_are_pis() -> None:
+    settings = [
+        json.dumps({"defaultProvider": "hf", "defaultModel": "org/kimi"}),
+        json.dumps({"defaultModel": "kimi"}),
+        "",
+    ]
+    names = [None, "pi", "pi/default", "pi/a/b", "claude-opus-5-6", "pixtral"]
+
+    saved, on_pi, default = _node(
+        f"const n = {json.dumps(names)}\n"
+        f"return [{json.dumps(settings)}.map(s.savedModel),"
+        " n.map(s.onPi), n.map(s.isPiDefault)]"
+    )
+
+    assert saved == ["pi/hf/org/kimi", None, None]
+    assert on_pi == [True] * 4 + [False] * 2
+    assert default == [True] * 3 + [False] * 3
+
+
 # The panel, drawn without a terminal: no colors, one cell a character.
 PLAIN = """
 const p = { fg: (_, t) => t, bold: (t) => t, picked: (t) => t, width: (t) => t.length,

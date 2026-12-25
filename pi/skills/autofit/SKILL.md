@@ -43,3 +43,7 @@ disagree, this file holds.
   names to run Claude Code or Codex instead. The agent needs a strong model: when
   theirs is a small or local one, say in one line that experiments may fail or
   help little. A spending cap does not hold on a model Pi has no price for.
+  When `pi_login` is not ok, never pick Claude Code, Codex or another model for
+  them: say what is wrong and ask. Starting then also asks them which model to
+  use, and may change `agent_model`: report the model in the result's `config`. A
+  start they did not confirm is blocked; do not try it another way.

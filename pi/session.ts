@@ -115,3 +115,37 @@ export function startedIn(tool: string, input: unknown, text: string): string | 
   if (!starts) return null;
   return /"session_id"\s*:\s*"([\w-]+)"/.exec(text)?.[1] ?? /\bsession\s+([0-9a-f]{6,})\b/i.exec(text)?.[1] ?? null;
 }
+
+/**
+ * The agent's model a call starts or continues a session with: `model` is null
+ * when it names none. Null for any other call, and for a continue that keeps the
+ * session's own model.
+ */
+export function agentOf(tool: string, input: unknown): { model: string | null } | null {
+  const mcp = /^mcp__autofit__(start|continue)_session$/.exec(tool);
+  if (mcp) {
+    const model = (input as { agent_model?: string | null } | null)?.agent_model || null;
+    return model || mcp[1] === "start" ? { model } : null;
+  }
+  if (tool !== "bash") return null;
+  const command = String((input as { command?: unknown } | null)?.command ?? "");
+  const shell = /\bautofit\s+(start|continue)\b((?:\\\n|[^\n;|&])*)/.exec(command);
+  if (!shell || /\s(--help|-h)\b/.test(shell[2])) return null;
+  const model = /\s--model(?:\s+|=)["']?([^\s"']+)/.exec(shell[2])?.[1] ?? null;
+  return model || shell[1] === "start" ? { model } : null;
+}
+
+/** Whether an agent's model is one of Pi's; none named is Pi's default here. */
+export const onPi = (model: string | null) => model === null || /^pi(\/|$)/i.test(model.trim());
+/** Whether it means the model saved as Pi's default. */
+export const isPiDefault = (model: string | null) => model === null || /^pi(\/default)?$/i.test(model.trim());
+
+/** The default model in the text of Pi's `settings.json` as `pi/<provider>/<model>`, or null. */
+export function savedModel(settings: string): string | null {
+  try {
+    const { defaultProvider, defaultModel } = JSON.parse(settings);
+    return defaultProvider && defaultModel ? `pi/${defaultProvider}/${defaultModel}` : null;
+  } catch {
+    return null;
+  }
+}

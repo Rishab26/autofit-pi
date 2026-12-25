@@ -58,6 +58,13 @@ starts. Ask for another as `pi/<provider>/<model>`, as `pi --list-models` shows
 them, such as `pi/openai/gpt-6.3-astra` or `pi/ollama/qwen3:8b`. Weak models tend
 to write experiments that fail.
 
+To save a default, type `/model` in Pi, highlight a model and press `Ctrl+S`
+(`Enter` picks it for the current chat only). Before a session starts, Autofit
+checks that its agent has a Pi model that works. If not, or if the chat's model
+picked Claude Code or Codex instead, it asks you which one to use and starts
+nothing until you answer. The agent's Pi loads no extensions, so a sign-in that
+comes from one does not work there: use an API key or `pi auth login`.
+
 The agent runs commands without asking you and without a sandbox; see
 [How the agent runs on Pi](../plugins/autofit/README.md#how-the-agent-runs-on-pi).
 Your data goes to the TabPFN API and, as previews, to your model's provider.
